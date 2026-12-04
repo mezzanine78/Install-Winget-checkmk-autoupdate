@@ -72,12 +72,43 @@
                 Sort-Object { [version]$_.Version } | Select-Object -Last 1
         if (-not $prov) { throw 'Microsoft.DesktopAppInstaller is not in the provisioned package list' }
 
-        $exe = Get-ChildItem -Path "$env:ProgramFiles\WindowsApps" -Filter 'winget.exe' -Recurse -Depth 1 -ErrorAction SilentlyContinue |
-               Where-Object FullName -like "*Microsoft.DesktopAppInstaller_*_$($arch)__8wekyb3d8bbwe*" |
-               Sort-Object { [version](($_.Directory.Name -split '_')[1]) } | Select-Object -Last 1
-        $ver = if ($exe) { (& $exe.FullName --version 2>$null | Select-Object -First 1) } else { 'n/a (appears after next user sign-in)' }
+        # Do not start winget.exe from C:\Program Files\WindowsApps. Windows denies
+        # that launch with "Access is denied". $ErrorActionPreference is Stop, so
+        # that denial was reported as FAILED even after provisioning succeeded.
+        # The provisioned-package check above is the install result. Try the
+        # per-user app execution alias only for a version string, and ignore it
+        # if that alias cannot start in this session.
+        $ver = $null
+        $aliases = @()
+        if ($env:LOCALAPPDATA) {
+            $aliases += (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe')
+        }
+        $systemAlias = Join-Path $env:windir 'System32\config\systemprofile\AppData\Local\Microsoft\WindowsApps\winget.exe'
+        if ($systemAlias -notin $aliases) { $aliases += $systemAlias }
 
-        Done 0 "provisioned App Installer $($prov.Version); winget $ver"
+        foreach ($alias in $aliases) {
+            if ($alias -match '(?i)\\Program Files\\WindowsApps\\') { continue }
+            $present = $false
+            try { $present = Test-Path -LiteralPath $alias } catch { $present = $false }
+            if (-not $present) { continue }
+            try {
+                $out = & $alias --version 2>$null | Select-Object -First 1
+                if ($null -ne $out -and "$out".Trim() -ne '') {
+                    $ver = "$out".Trim()
+                    break
+                }
+            }
+            catch {
+                # Alias not registered for this account, or access denied.
+            }
+        }
+
+        if ($ver) {
+            Done 0 "provisioned App Installer $($prov.Version); winget $ver"
+        }
+        else {
+            Done 0 "provisioned App Installer $($prov.Version). winget.exe is available after the next user sign-in"
+        }
     }
     catch {
         Done 1 $_.Exception.Message
